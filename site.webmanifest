@@ -1,0 +1,13 @@
+{
+  "name": "300 từ vựng TOEIC trong 24 ngày",
+  "short_name": "TOEIC 24 ngày",
+  "start_url": "./",
+  "scope": "./",
+  "display": "standalone",
+  "background_color": "#F6F8FC",
+  "theme_color": "#F6F8FC",
+  "icons": [
+    { "src": "icon-192.png", "sizes": "192x192", "type": "image/png" },
+    { "src": "icon-512.png", "sizes": "512x512", "type": "image/png" }
+  ]
+}
