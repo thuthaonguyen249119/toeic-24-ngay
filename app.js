@@ -301,6 +301,7 @@
           <input type="file" id="import" accept="application/json" hidden>
           <button class="btn ghost small" id="reset">Xoá toàn bộ tiến độ</button>
         </div>
+        <p class="small muted"><a href="#/notes">Ghi chú về dữ liệu và cách chấm</a></p>
       </section>`;
     drawTrail();
     $("#export").onclick = () => {
@@ -375,7 +376,7 @@
     main.innerHTML = `
       <div class="day-head">
         <a class="crumb" href="#/">‹ Lộ trình 24 ngày</a>
-        <div class="day-title"><h1>Ngày ${n}</h1><span class="muted">${d.vocab.length} từ: ${esc(d.vocab.map((v) => primary(v.word)).join(", "))}</span></div>
+        <div class="day-title"><h1>Ngày ${n}</h1><span class="muted"><span class="wc">${d.vocab.length} từ</span><span class="wl">: ${esc(d.vocab.map((v) => primary(v.word)).join(", "))}</span></span></div>
       </div>
       <div class="pledge">
         <label for="pledge">Today, I will learn these ${d.vocab.length} words by heart! Viết một câu tiếng Việt thể hiện quyết tâm của bạn:</label>
@@ -384,7 +385,7 @@
       <nav class="steps" aria-label="Các bước trong ngày">
         ${["day", "night"].map((ses) => `
           <div class="session ${ses}">
-            <span class="session-name">${ses === "day" ? "Ban ngày: học từ" : "Buổi tối: 15 phút bài tập"}</span>
+            <span class="session-name"><span class="long">${ses === "day" ? "Ban ngày: học từ" : "Buổi tối: 15 phút bài tập"}</span><span class="short">${ses === "day" ? "Ngày" : "Tối"}</span></span>
             <ol>${STEPS.filter((st) => st.session === ses).map((st) => `
               <li><a class="step-link" href="#/day/${n}/${st.id}" data-step="${st.id}" ${st.id === stepId ? 'aria-current="step"' : ""}>
                 <span class="n">${ses === "day" ? "Hoạt động" : "Bài"} ${st.n} <span class="tick-slot"></span></span>
@@ -396,6 +397,9 @@
       <div id="finish"></div>`;
     $("#pledge").addEventListener("input", (e) => { s.pledge = e.target.value; save(); });
     refreshStepNav(n);
+    const cur = $(".step-link[aria-current]");
+    const strip = $(".steps");
+    if (cur && strip && strip.scrollWidth > strip.clientWidth) strip.scrollLeft = cur.parentElement.offsetLeft - 60;
     const panel = $("#panel");
     ({ learn: stepLearn, vi: stepVi, write: stepWrite, fill: stepFill, mcq: stepMcq, copy: stepCopy })[stepId](n, d, s, panel);
     renderFinish(n);
@@ -441,7 +445,7 @@
     let i = 0;
     panel.innerHTML = `
       <div class="panel-head">
-        <div><h2>Đọc lớn và học thuộc</h2><p class="muted">Bấm vào thẻ để lật xem nghĩa. Phím Space để lật, mũi tên trái/phải để chuyển thẻ.</p></div>
+        <div><h2>Đọc lớn và học thuộc</h2><p class="muted">Bấm vào thẻ để lật xem nghĩa.<span class="kbd-hint"> Phím Space để lật, mũi tên trái/phải để chuyển thẻ.</span></p></div>
         <button class="btn ghost small" id="shuffle">Trộn thẻ</button>
       </div>
       <div class="fc-area">
@@ -473,7 +477,7 @@
       card.classList.toggle("flipped", !!flip);
       card.innerHTML = `<div class="fc-inner">
         <div class="fc-face fc-front"><div class="fc-word"><span class="hl">${esc(v.word)}</span></div>
-          <div class="fc-meta">${esc([v.pos ? "(" + v.pos + ")" : "", v.ipa].filter(Boolean).join("  "))}</div><span class="fc-hint">Bấm để xem nghĩa</span></div>
+          <div class="fc-meta">${esc([v.pos ? "(" + v.pos + ")" : "", v.ipa].filter(Boolean).join("  "))}</div><span class="fc-hint">${matchMedia("(hover: none)").matches ? "Chạm để lật, vuốt ngang để đổi thẻ" : "Bấm để xem nghĩa"}</span></div>
         <div class="fc-face fc-back"><div class="fc-meaning">${esc(v.meaning)}</div><div class="fc-example">${esc(v.example)}</div><span class="fc-hint">${esc(v.word)}</span></div>
       </div>`;
       card.setAttribute("aria-label", `Thẻ ${i + 1}: ${v.word}${flip ? ", nghĩa: " + v.meaning : ""}`);
@@ -485,7 +489,23 @@
       if (!s.seen.includes(k)) { s.seen.push(k); save(); }
       if (s.seen.length >= d.vocab.length) markStep(n, "learn");
     }
-    card.onclick = () => { card.classList.toggle("flipped"); if (card.classList.contains("flipped")) speak(primary(d.vocab[order[i]].word)); };
+    let touchX = null, touchY = null, swiped = false;
+    card.addEventListener("touchstart", (e) => { touchX = e.touches[0].clientX; touchY = e.touches[0].clientY; swiped = false; }, { passive: true });
+    card.addEventListener("touchend", (e) => {
+      if (touchX === null) return;
+      const dx = e.changedTouches[0].clientX - touchX, dy = e.changedTouches[0].clientY - touchY;
+      touchX = null;
+      if (Math.abs(dx) > 50 && Math.abs(dx) > Math.abs(dy) * 1.5) {
+        swiped = true;
+        i = (i + (dx < 0 ? 1 : -1) + order.length) % order.length;
+        show();
+      }
+    }, { passive: true });
+    card.onclick = () => {
+      if (swiped) { swiped = false; return; }
+      card.classList.toggle("flipped");
+      if (card.classList.contains("flipped")) speak(primary(d.vocab[order[i]].word));
+    };
     $("#prev", panel).onclick = () => { i = (i - 1 + order.length) % order.length; show(); };
     $("#next", panel).onclick = () => { i = (i + 1) % order.length; show(); };
     $("#shuffle", panel).onclick = () => { order = shuffle(order); i = 0; show(); toast("Đã trộn thẻ."); };
@@ -518,7 +538,7 @@
         ${order.map((k) => `<div class="vi-item"><label for="vi-${k}">${esc(d.vocab[k].meaning)}</label>
           <input id="vi-${k}" data-k="${k}" autocapitalize="none" spellcheck="false" value="${esc(s.vi[k] || "")}"><span class="feedback small" id="vf-${k}"></span></div>`).join("")}
       </form>
-      <div class="row" style="margin-top:18px"><button class="btn" id="check">Kiểm tra</button><button class="btn ghost" id="clear">Làm lại</button></div>
+      <div class="row actionbar"><button class="btn" id="check">Kiểm tra</button><button class="btn ghost" id="clear">Làm lại</button></div>
       <div id="vires"></div>
       <div class="next-step">${nextStepLink(n, "vi")}</div>`;
     $$("input", panel).forEach((inp) => inp.addEventListener("input", () => { s.vi[inp.dataset.k] = inp.value; inp.className = ""; save(); }));
@@ -600,10 +620,10 @@
       <div class="bank" aria-label="Từ gợi ý">${d.vocab.map((v) => `<span class="chip">${esc(primary(v.word).toLowerCase())}</span>`).join("")}</div>
       <ol class="qlist">${d.fill.map((it, k) => {
         const parts = it.text.split("___");
-        return `<li class="q"><div class="sentence">${parts.map((p, j) => esc(p) + (j < parts.length - 1 ? `<input class="blank" data-k="${k}" aria-label="Chỗ trống câu ${k + 1}" autocapitalize="none" spellcheck="false" value="${esc(s.fill[k] || "")}">` : "")).join("")}</div>
+        return `<li class="q"><div class="sentence">${parts.map((p, j) => esc(p) + (j < parts.length - 1 ? `<input class="blank" enterkeyhint="next" data-k="${k}" aria-label="Chỗ trống câu ${k + 1}" autocapitalize="none" spellcheck="false" value="${esc(s.fill[k] || "")}">` : "")).join("")}</div>
           <div class="feedback" id="ff-${k}"></div></li>`;
       }).join("")}</ol>
-      <div class="row" style="margin-top:18px"><button class="btn" id="check">Nộp bài và xem đáp án</button><button class="btn ghost" id="clear">Làm lại</button></div>
+      <div class="row actionbar"><button class="btn" id="check">Nộp bài và xem đáp án</button><button class="btn ghost" id="clear">Làm lại</button></div>
       <div id="fres"></div>
       <div class="next-step">${nextStepLink(n, "fill")}</div>`;
     $$(".blank", panel).forEach((inp) => {
@@ -1058,6 +1078,12 @@
     </article>`;
   }
 
+  function measureTopbar() {
+    const tb = document.querySelector(".topbar");
+    if (tb) document.documentElement.style.setProperty("--topbar-h", tb.offsetHeight + "px");
+  }
+  window.addEventListener("resize", measureTopbar);
+  measureTopbar();
   refreshAccountChip();
   route();
 })();
