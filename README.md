@@ -16,7 +16,7 @@ Website học từ vựng TOEIC cho người mất gốc, dựng từ tài liệ
 2. Trắc nghiệm chọn từ đúng
 3. Chép mỗi từ 3 lần
 
-Ngoài ra: lộ trình 24 ngày, ôn tập tổng hợp (chọn nghĩa, chọn từ, nghe chọn từ, gõ từ), danh sách từ hay sai, sao lưu và khôi phục tiến độ.
+Ngoài ra: tài khoản (tên đăng nhập + mật khẩu) để lưu tiến độ và học tiếp trên máy khác, lộ trình 24 ngày, ôn tập tổng hợp (chọn nghĩa, chọn từ, nghe chọn từ, gõ từ), danh sách từ hay sai, sao lưu và khôi phục tiến độ.
 
 ## Cấu trúc
 
@@ -26,8 +26,28 @@ Ngoài ra: lộ trình 24 ngày, ôn tập tổng hợp (chọn nghĩa, chọn t
 | `styles.css` | Giao diện |
 | `app.js` | Toàn bộ logic (không cần build, không cần server) |
 | `data.js` | Dữ liệu 24 ngày: 300 từ, 307 câu điền từ, 307 câu trắc nghiệm |
+| `cloud.js` | Đăng nhập và đồng bộ tiến độ qua Firebase |
+| `firebase-config.js` | Cấu hình Firebase của dự án (`null` = chỉ chạy chế độ khách) |
 
-Tiến độ được lưu trong `localStorage` của trình duyệt. Muốn chuyển sang máy khác, dùng nút "Tải file sao lưu" ở trang chủ.
+## Tài khoản và lưu tiến độ
+
+- **Chế độ khách:** tiến độ lưu trong `localStorage` của trình duyệt.
+- **Đã đăng nhập:** tiến độ lưu vào Cloud Firestore tại `progress/{uid}` (kèm bản sao trên máy để dùng khi mất mạng), tự đồng bộ khoảng 1 giây sau mỗi thay đổi.
+- Tên đăng nhập: 3–20 ký tự `a-z 0-9 . _`. Mật khẩu: ít nhất 8 ký tự, có chữ thường, chữ hoa và ký tự đặc biệt.
+- Firebase Authentication dùng Email/Password; tên đăng nhập được ghép thành email nội bộ `<tên>@toeic24ngay.app` (không gửi email nào). Vì vậy không có "quên mật khẩu"; quản trị viên có thể đặt lại mật khẩu trong Firebase Console → Authentication → Users.
+
+Cần bật trong Firebase Console: Authentication → Email/Password; Firestore Database với Rules:
+
+```
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    match /progress/{uid} {
+      allow read, write: if request.auth != null && request.auth.uid == uid;
+    }
+  }
+}
+```
 
 ## Chạy thử trên máy
 

@@ -5,17 +5,121 @@
   const DATA = window.TOEIC_DATA || [];
   const TOTAL_WORDS = DATA.reduce((s, d) => s + d.vocab.length, 0);
   const main = document.getElementById("main");
-  const STORE_KEY = "toeic24:v1";
+  const GUEST_KEY = "toeic24:v1";
+  const LAST_USER_KEY = "toeic24:lastUser";
+  const userKey = (uid) => "toeic24:v1:u:" + uid;
 
-  /* ---------------- storage ---------------- */
-  let mem = { days: {}, mistakes: {} };
-  try {
-    const raw = localStorage.getItem(STORE_KEY);
-    if (raw) mem = Object.assign(mem, JSON.parse(raw));
-  } catch (e) { /* storage unavailable — progress lives in memory */ }
-  function save() {
-    try { localStorage.setItem(STORE_KEY, JSON.stringify(mem)); } catch (e) { /* ignore */ }
+  /* ---------------- storage ----------------
+     Khách: tiến độ lưu trong localStorage (GUEST_KEY).
+     Đăng nhập: bản sao cục bộ theo từng tài khoản (userKey) + đồng bộ lên Firestore. */
+  const emptyMem = () => ({ days: {}, mistakes: {}, updatedAt: 0 });
+  function clean(obj) {
+    const m = emptyMem();
+    if (obj && typeof obj === "object") {
+      if (obj.days && typeof obj.days === "object") m.days = obj.days;
+      if (obj.mistakes && typeof obj.mistakes === "object") m.mistakes = obj.mistakes;
+      m.updatedAt = +obj.updatedAt || 0;
+    }
+    return m;
   }
+  function lsGet(key) { try { return localStorage.getItem(key); } catch (e) { return null; } }
+  function lsSet(key, val) { try { if (val === null) localStorage.removeItem(key); else localStorage.setItem(key, val); } catch (e) { /* ignore */ } }
+  function readLocal(key) { try { return clean(JSON.parse(lsGet(key) || "null")); } catch (e) { return emptyMem(); } }
+  function hasProgress(m) { return Object.keys(m.days).length > 0 || Object.keys(m.mistakes).length > 0; }
+
+  let user = null; // { uid, username }
+  try { user = JSON.parse(lsGet(LAST_USER_KEY) || "null"); } catch (e) { user = null; }
+  let mem = user ? readLocal(userKey(user.uid)) : readLocal(GUEST_KEY);
+  let syncState = user ? "saved" : "local";
+  let pushTimer = null, pushing = null, dirty = false;
+  let wantMigrate = false;
+
+  function setSync(state) {
+    syncState = state;
+    const dot = document.querySelector(".acct-dot");
+    if (dot) dot.dataset.state = state;
+    const label = document.getElementById("sync-label");
+    if (label) label.textContent = SYNC_TEXT[state] || "";
+  }
+  const SYNC_TEXT = {
+    local: "Đang lưu trên trình duyệt này",
+    saving: "Đang lưu lên tài khoản…",
+    saved: "Đã lưu lên tài khoản",
+    error: "Chưa lưu được lên tài khoản (mất mạng?). Tiến độ vẫn được giữ trên máy và sẽ thử lại.",
+  };
+
+  function save() {
+    mem.updatedAt = Date.now();
+    lsSet(user ? userKey(user.uid) : GUEST_KEY, JSON.stringify(mem));
+    if (user && window.Cloud && window.Cloud.configured) {
+      dirty = true;
+      setSync("saving");
+      clearTimeout(pushTimer);
+      pushTimer = setTimeout(push, 1200);
+    }
+  }
+  async function push() {
+    clearTimeout(pushTimer);
+    if (!user || !dirty || !window.Cloud || !window.Cloud.configured) return;
+    if (pushing) { await pushing; if (!dirty) return; }
+    dirty = false;
+    const uid = user.uid;
+    pushing = window.Cloud.save(uid, { username: user.username, json: JSON.stringify(mem), clientUpdatedAt: mem.updatedAt })
+      .then(() => { if (user && user.uid === uid && !dirty) setSync("saved"); })
+      .catch((e) => { console.warn("Lưu lên Firebase thất bại", e); dirty = true; setSync("error"); })
+      .finally(() => { pushing = null; });
+    return pushing;
+  }
+  window.addEventListener("online", () => { if (dirty) push(); });
+  document.addEventListener("visibilitychange", () => { if (document.visibilityState === "hidden" && dirty) push(); });
+
+  async function onCloudUser(u) {
+    if (!u) {
+      if (user) { user = null; lsSet(LAST_USER_KEY, null); }
+      mem = readLocal(GUEST_KEY);
+      setSync("local");
+      refreshAccountChip();
+      route();
+      return;
+    }
+    const switched = !user || user.uid !== u.uid;
+    user = { uid: u.uid, username: u.username };
+    lsSet(LAST_USER_KEY, JSON.stringify(user));
+    const local = readLocal(userKey(u.uid));
+    if (switched) mem = local;
+    refreshAccountChip();
+    setSync("saving");
+    try {
+      const doc = await window.Cloud.load(u.uid);
+      const remote = doc && doc.json ? clean(JSON.parse(doc.json)) : null;
+      const guest = readLocal(GUEST_KEY);
+      if (!remote && !hasProgress(local) && wantMigrate && hasProgress(guest)) {
+        mem = guest;
+        toast("Đã chuyển tiến độ trên máy này vào tài khoản " + u.username + ".");
+        save();
+      } else if (remote && remote.updatedAt >= local.updatedAt) {
+        mem = remote;
+        lsSet(userKey(u.uid), JSON.stringify(mem));
+        setSync("saved");
+      } else if (hasProgress(local)) {
+        mem = local;
+        save();
+      } else {
+        setSync("saved");
+      }
+    } catch (e) {
+      console.warn("Không tải được tiến độ từ Firebase", e);
+      setSync("error");
+    }
+    wantMigrate = false;
+    route();
+  }
+  window.addEventListener("cloud-user", (e) => onCloudUser(e.detail));
+  window.addEventListener("cloud-ready", () => {
+    if (!window.Cloud.configured && user) { user = null; mem = readLocal(GUEST_KEY); setSync("local"); }
+    refreshAccountChip();
+    if (location.hash.startsWith("#/account")) route();
+  });
   function dayState(n) {
     if (!mem.days[n]) mem.days[n] = {};
     const s = mem.days[n];
@@ -141,6 +245,7 @@
       nav = "";
     } else if (parts[0] === "review") { renderReview(); nav = "review"; }
     else if (parts[0] === "notes") { renderNotes(); nav = "notes"; }
+    else if (parts[0] === "account") { renderAccount(parts[1] === "signup" ? "signup" : "login"); nav = "account"; }
     else renderHome();
     $$("[data-nav]").forEach((a) => { if (a.dataset.nav === nav) a.setAttribute("aria-current", "page"); else a.removeAttribute("aria-current"); });
   }
@@ -158,7 +263,8 @@
       <section class="home-head">
         <h1>300 từ vựng TOEIC trong 24 ngày</h1>
         <p class="epigraph">A journey of a thousand miles begins with a single step.</p>
-        <p class="muted">Mỗi ngày 12–14 từ. Ban ngày học từ và tự đặt câu, buổi tối dành 15 phút làm bài tập. Tiến độ được lưu ngay trên trình duyệt này.</p>
+        <p class="muted">Mỗi ngày 12–14 từ. Ban ngày học từ và tự đặt câu, buổi tối dành 15 phút làm bài tập.</p>
+        <p class="muted small">${user ? `Đang học bằng tài khoản <b>${esc(user.username)}</b>. Tiến độ được lưu vào tài khoản, đăng nhập ở máy khác là học tiếp được.` : `Bạn đang học ở chế độ khách, tiến độ chỉ lưu trên trình duyệt này. <a href="#/account/signup">Tạo tài khoản</a> để lưu và học tiếp trên mọi máy.`}</p>
       </section>
       <div class="stats" aria-label="Tiến độ">
         <div class="stat"><b>${doneDays}/24</b><span>ngày đã hoàn thành</span></div>
@@ -188,7 +294,7 @@
       </div>
       <section class="backup">
         <h3>Sao lưu tiến độ</h3>
-        <p class="muted small">Tiến độ chỉ nằm trên trình duyệt này. Muốn học tiếp ở máy khác, hãy tải file sao lưu rồi khôi phục ở máy kia.</p>
+        <p class="muted small">${user ? "Tải về một bản sao tiến độ của tài khoản để cất giữ, hoặc khôi phục từ file đã tải." : "Ở chế độ khách, tiến độ chỉ nằm trên trình duyệt này. Có thể tải file sao lưu rồi khôi phục ở máy khác, hoặc tạo tài khoản để tự đồng bộ."}</p>
         <div class="row">
           <button class="btn ghost small" id="export">Tải file sao lưu</button>
           <label class="btn ghost small" for="import">Khôi phục từ file</label>
@@ -212,14 +318,14 @@
         try {
           const obj = JSON.parse(txt);
           if (!obj || typeof obj.days !== "object") throw new Error("bad");
-          mem = { days: obj.days, mistakes: obj.mistakes || {} };
+          mem = clean(obj);
           save(); renderHome(); toast("Đã khôi phục tiến độ.");
         } catch (err) { toast("File không đúng định dạng sao lưu của trang này."); }
       });
     };
     $("#reset").onclick = () => {
-      if (confirm("Xoá toàn bộ tiến độ đã lưu trên trình duyệt này?")) {
-        mem = { days: {}, mistakes: {} }; save(); renderHome(); toast("Đã xoá tiến độ.");
+      if (confirm(user ? "Xoá toàn bộ tiến độ của tài khoản " + user.username + "?" : "Xoá toàn bộ tiến độ đã lưu trên trình duyệt này?")) {
+        mem = emptyMem(); save(); renderHome(); toast("Đã xoá tiến độ.");
       }
     };
   }
@@ -743,6 +849,191 @@
     render();
   }
 
+  /* ================= ACCOUNT ================= */
+  const PW_SYMBOLS = "^$*.[]{}()?\"!@#%&/\\,><':;|_~`=+-";
+  const PW_RULES = [
+    { id: "len", text: "Ít nhất 8 ký tự", test: (p) => p.length >= 8 },
+    { id: "lower", text: "Có chữ thường (a–z)", test: (p) => /[a-z]/.test(p) },
+    { id: "upper", text: "Có chữ hoa (A–Z)", test: (p) => /[A-Z]/.test(p) },
+    { id: "sym", text: "Có ký tự đặc biệt, ví dụ ! @ # $ % & *", test: (p) => [...p].some((c) => PW_SYMBOLS.includes(c)) },
+  ];
+  const pwOk = (p) => PW_RULES.every((r) => r.test(p));
+  const USERNAME_RE = /^[a-z0-9._]{3,20}$/;
+  function cleanUsername(v) { return String(v || "").trim().toLowerCase(); }
+  function authMessage(e) {
+    const code = (e && e.code) || "";
+    const map = {
+      "auth/invalid-credential": "Sai tên đăng nhập hoặc mật khẩu.",
+      "auth/invalid-login-credentials": "Sai tên đăng nhập hoặc mật khẩu.",
+      "auth/wrong-password": "Sai mật khẩu.",
+      "auth/user-not-found": "Không có tài khoản với tên đăng nhập này.",
+      "auth/email-already-in-use": "Tên đăng nhập này đã có người dùng. Hãy chọn tên khác.",
+      "auth/invalid-email": "Tên đăng nhập không hợp lệ.",
+      "auth/weak-password": "Mật khẩu chưa đủ mạnh.",
+      "auth/password-does-not-meet-requirements": "Mật khẩu chưa đáp ứng yêu cầu: ít nhất 8 ký tự, có chữ thường, chữ hoa và ký tự đặc biệt.",
+      "auth/too-many-requests": "Thử sai quá nhiều lần. Đợi vài phút rồi thử lại.",
+      "auth/network-request-failed": "Không kết nối được mạng. Kiểm tra Internet rồi thử lại.",
+      "auth/operation-not-allowed": "Firebase chưa bật đăng nhập bằng Email/Password.",
+      "auth/requires-recent-login": "Phiên đăng nhập đã cũ. Đăng xuất rồi đăng nhập lại để đổi mật khẩu.",
+    };
+    return map[code] || "Có lỗi xảy ra" + (code ? ` (${code})` : "") + ". Thử lại sau.";
+  }
+  const EYE = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/></svg>';
+  function pwField(id, label, autocomplete) {
+    return `<div class="field"><label for="${id}">${label}</label>
+      <div class="pw-wrap"><input id="${id}" type="password" autocomplete="${autocomplete}" required>
+      <button type="button" class="icon-btn pw-toggle" data-for="${id}" aria-label="Hiện mật khẩu" aria-pressed="false">${EYE}</button></div></div>`;
+  }
+  function rulesList(id) {
+    return `<ul class="pw-rules" id="${id}" aria-live="polite">${PW_RULES.map((r) => `<li data-rule="${r.id}">${r.text}</li>`).join("")}</ul>`;
+  }
+  function bindRules(input, listId) {
+    const paint = () => PW_RULES.forEach((r) => {
+      const li = $(`#${listId} [data-rule="${r.id}"]`);
+      if (li) li.classList.toggle("met", r.test(input.value));
+    });
+    input.addEventListener("input", paint);
+    paint();
+  }
+  function bindToggles(root) {
+    $$(".pw-toggle", root).forEach((b) => b.onclick = () => {
+      const inp = document.getElementById(b.dataset.for);
+      const show = inp.type === "password";
+      inp.type = show ? "text" : "password";
+      b.setAttribute("aria-pressed", show);
+      b.setAttribute("aria-label", show ? "Ẩn mật khẩu" : "Hiện mật khẩu");
+    });
+  }
+
+  function refreshAccountChip() {
+    const chip = $(".acct");
+    if (!chip) return;
+    const label = $(".acct-name", chip);
+    if (user) {
+      label.textContent = user.username;
+      chip.setAttribute("aria-label", "Tài khoản " + user.username);
+    } else {
+      label.textContent = "Đăng nhập";
+      chip.setAttribute("aria-label", "Đăng nhập hoặc tạo tài khoản");
+    }
+    chip.classList.toggle("signed-in", !!user);
+    setSync(syncState);
+  }
+
+  function renderAccount(mode) {
+    const cloud = window.Cloud;
+    if (!cloud) {
+      main.innerHTML = `<div class="account"><h1>Tài khoản</h1><p class="muted">Đang kết nối…</p></div>`;
+      return;
+    }
+    if (!cloud.configured) {
+      main.innerHTML = `<div class="account"><h1>Tài khoản</h1>
+        <div class="panel"><h2>Chưa dùng được đăng nhập</h2>
+        <p class="muted">Trang chưa được kết nối với máy chủ lưu tài khoản${cloud.error ? " (lỗi kết nối Firebase)" : ""}. Bạn vẫn học bình thường được, tiến độ lưu trên trình duyệt này.</p>
+        <div class="row" style="margin-top:16px"><a class="btn" href="#/">Về lộ trình</a></div></div></div>`;
+      return;
+    }
+    if (user) return renderSignedIn();
+    const guest = readLocal(GUEST_KEY);
+    const guestHas = hasProgress(guest);
+    const guestDays = Object.values(guest.days).filter((d) => d && d.done).length;
+    const isUp = mode === "signup";
+    main.innerHTML = `<div class="account">
+      <h1>${isUp ? "Tạo tài khoản" : "Đăng nhập"}</h1>
+      <p class="muted">${isUp ? "Tài khoản giúp lưu tiến độ học và học tiếp trên điện thoại hay máy tính khác." : "Đăng nhập để học tiếp đúng chỗ bạn đã dừng, trên bất kỳ máy nào."}</p>
+      <div class="tabs" role="tablist">
+        <a role="tab" href="#/account" aria-selected="${!isUp}">Đăng nhập</a>
+        <a role="tab" href="#/account/signup" aria-selected="${isUp}">Tạo tài khoản</a>
+      </div>
+      <form class="panel auth-form" id="auth" novalidate>
+        <div class="field"><label for="username">Tên đăng nhập</label>
+          <input id="username" autocomplete="username" autocapitalize="none" spellcheck="false" required maxlength="20" placeholder="vd: moon2026">
+          ${isUp ? '<span class="hint">3–20 ký tự: chữ thường không dấu, số, dấu chấm hoặc gạch dưới.</span>' : ""}</div>
+        ${pwField("password", "Mật khẩu", isUp ? "new-password" : "current-password")}
+        ${isUp ? rulesList("rules") + pwField("password2", "Nhập lại mật khẩu", "new-password") : ""}
+        ${guestHas ? `<label class="check"><input type="checkbox" id="migrate" checked> Chuyển tiến độ đang có trên máy này (${guestDays} ngày đã xong) vào tài khoản nếu tài khoản chưa có tiến độ</label>` : ""}
+        ${isUp ? '<p class="hint">Trang không dùng email nên không thể tự lấy lại mật khẩu. Hãy ghi nhớ hoặc lưu mật khẩu ở nơi an toàn.</p>' : ""}
+        <p class="form-error" id="err" role="alert"></p>
+        <button class="btn marker" id="submit">${isUp ? "Tạo tài khoản" : "Đăng nhập"}</button>
+      </form></div>`;
+    bindToggles(main);
+    if (isUp) bindRules($("#password"), "rules");
+    $("#username").focus();
+    $("#auth").onsubmit = async (e) => {
+      e.preventDefault();
+      const err = $("#err");
+      err.textContent = "";
+      const name = cleanUsername($("#username").value);
+      const pw = $("#password").value;
+      if (!USERNAME_RE.test(name)) { err.textContent = "Tên đăng nhập cần 3–20 ký tự: chữ thường không dấu, số, dấu chấm hoặc gạch dưới."; $("#username").focus(); return; }
+      if (isUp) {
+        if (!pwOk(pw)) { err.textContent = "Mật khẩu chưa đủ yêu cầu ở danh sách phía trên."; $("#password").focus(); return; }
+        if (pw !== $("#password2").value) { err.textContent = "Hai lần nhập mật khẩu chưa giống nhau."; $("#password2").focus(); return; }
+      } else if (!pw) { err.textContent = "Nhập mật khẩu."; $("#password").focus(); return; }
+      const btn = $("#submit");
+      btn.disabled = true;
+      btn.textContent = isUp ? "Đang tạo tài khoản…" : "Đang đăng nhập…";
+      wantMigrate = !!($("#migrate") && $("#migrate").checked);
+      try {
+        await (isUp ? cloud.signUp(name, pw) : cloud.signIn(name, pw));
+        toast(isUp ? "Đã tạo tài khoản " + name + "." : "Chào mừng " + name + " quay lại!");
+        location.hash = "#/";
+      } catch (ex) {
+        wantMigrate = false;
+        err.textContent = authMessage(ex);
+        btn.disabled = false;
+        btn.textContent = isUp ? "Tạo tài khoản" : "Đăng nhập";
+      }
+    };
+  }
+
+  function renderSignedIn() {
+    const done = DATA.filter((d) => (peekDay(d.day) || {}).done).length;
+    main.innerHTML = `<div class="account">
+      <h1>Tài khoản ${esc(user.username)}</h1>
+      <p class="muted"><span class="acct-dot inline" data-state="${syncState}"></span> <span id="sync-label">${SYNC_TEXT[syncState] || ""}</span></p>
+      <p class="muted">${done}/24 ngày đã hoàn thành.</p>
+      <form class="panel auth-form" id="pwform" novalidate>
+        <h2>Đổi mật khẩu</h2>
+        ${pwField("cur", "Mật khẩu hiện tại", "current-password")}
+        ${pwField("new1", "Mật khẩu mới", "new-password")}
+        ${rulesList("rules")}
+        ${pwField("new2", "Nhập lại mật khẩu mới", "new-password")}
+        <p class="form-error" id="err" role="alert"></p>
+        <button class="btn" id="pwsubmit">Đổi mật khẩu</button>
+      </form>
+      <div class="row"><button class="btn ghost" id="logout">Đăng xuất</button></div>
+    </div>`;
+    bindToggles(main);
+    bindRules($("#new1"), "rules");
+    $("#pwform").onsubmit = async (e) => {
+      e.preventDefault();
+      const err = $("#err");
+      err.textContent = "";
+      const cur = $("#cur").value, n1 = $("#new1").value;
+      if (!cur) { err.textContent = "Nhập mật khẩu hiện tại."; return; }
+      if (!pwOk(n1)) { err.textContent = "Mật khẩu mới chưa đủ yêu cầu ở danh sách phía trên."; return; }
+      if (n1 !== $("#new2").value) { err.textContent = "Hai lần nhập mật khẩu mới chưa giống nhau."; return; }
+      const b = $("#pwsubmit"); b.disabled = true;
+      try {
+        await window.Cloud.changePassword(cur, n1);
+        toast("Đã đổi mật khẩu.");
+        $("#pwform").reset(); bindRules($("#new1"), "rules");
+      } catch (ex) {
+        const c = ex && ex.code;
+        err.textContent = c === "auth/invalid-credential" || c === "auth/wrong-password" || c === "auth/invalid-login-credentials" ? "Mật khẩu hiện tại không đúng." : authMessage(ex);
+      }
+      b.disabled = false;
+    };
+    $("#logout").onclick = async () => {
+      const b = $("#logout"); b.disabled = true; b.textContent = "Đang lưu và đăng xuất…";
+      try { if (dirty) await push(); } catch (e) { /* ignore */ }
+      try { await window.Cloud.signOut(); } catch (e) { toast(authMessage(e)); b.disabled = false; b.textContent = "Đăng xuất"; return; }
+      toast("Đã đăng xuất.");
+      location.hash = "#/";
+    };
+  }
+
   /* ================= NOTES ================= */
   function renderNotes() {
     main.innerHTML = `<article class="notes">
@@ -767,5 +1058,6 @@
     </article>`;
   }
 
+  refreshAccountChip();
   route();
 })();
